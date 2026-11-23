@@ -1,0 +1,411 @@
+---
+title: "Reading Ability & Performance"
+author: "Chloe Oh"
+format:
+  html:
+    toc: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+***Main Research Question***: How is students' reading ability related to their mathematics performance in Mathstream?
+
+***Main Hypothesis***: Students with higher reading ability will be more likely to pass Mathstream lesson attempts than students with lower reading ability.
+
+***Research Subquestions***:
+
+1.  Is predicted reading ability associated with completing a Mathstream lesson attempt?
+
+2.  Does the relationship between reading ability and passing differ across Mathstream lessons?
+
+3.  Does the association between predicted reading ability and passing differ across content grades, accounting for differences between students and lessons?
+
+***Dataset Used***:
+
+1.  attempt-data-anonymized.csv
+
+2.  question-data-anonymized.csv
+
+# Loading Packages
+
+```{r}
+library(tidyverse) 
+library(tidymodels)
+options(conflicts.policy = "depends.ok")
+library(janitor) 
+library(skimr) 
+library(here) 
+library(ggplot2)
+```
+
+# Loading Dataset
+
+```{r}
+attempt_data <- read_csv("attempt-data-anonymized.csv", 
+                         show_col_types = FALSE) |> 
+  janitor::clean_names()
+
+reading_data <- read_csv("question-data-anonymized.csv",
+                         show_col_types = FALSE) |> 
+  janitor::clean_names()
+```
+
+# Inspecting Data
+
+## attempt_data
+
+```{r}
+glimpse(attempt_data)
+```
+
+```{r}
+attempt_data |> 
+  skimr::skim()
+```
+
+```{r}
+# Changing Characters to Factors 
+
+attempt_data <- attempt_data |> 
+  mutate(
+    status = factor(status),
+    lessonstreamname =  factor(lessonstreamname)
+  )
+
+glimpse(attempt_data)
+```
+
+## reading_data
+
+```{r}
+glimpse(reading_data)
+```
+
+```{r}
+reading_data |> 
+  skimr::skim()
+```
+
+# Summarizing
+
+```{r}
+# Counting students, lessons, and attempts 
+
+attempt_data |> 
+  summarise(
+    students = n_distinct(anon_userid),
+    lessons = n_distinct(lessonstreamname),
+    attempts = n()
+  )
+```
+
+# Main Research Question
+
+Inspecting the `attempt_data`, we will be removing the NAs from the `passedaattempt`, as we are focusing on whether the students passed or not rather than whether they are in the progress overall.
+
+The status of 'in_progress' was decided not to be included in this examination because we are uncertain whether the students have later completed the lesson and passed or if they are still working on it.
+
+|   Status    | Passed Attempt |
+|:-----------:|:--------------:|
+| In Progress |       NA       |
+|   Failed    |       0        |
+|   Passed    |       1        |
+
+## Removing the NA from the `passedattempt`
+
+```{r}
+attempt_data <- attempt_data |> 
+  filter(!is.na(passedattempt))
+
+sum(is.na(attempt_data$passedattempt))
+
+glimpse(attempt_data)
+```
+
+## Count
+
+```{r}
+# Counting passed and failed attempts, with percentages 
+
+attempt_data |> 
+  count(passedattempt) |> 
+  mutate(percent = round(n / sum(n) * 100, 2))
+```
+
+About 35% of attempts with recorded outcomes passed. This is an attempt level percentage. Students can contribute multiple attempts, so it doesn't mean 35% of students passed.
+
+```{r}
+# Checking how many attempts each students contributed 
+
+attempts_per_student <- attempt_data |> 
+  count(anon_userid, name = "n_attempts")
+
+summary(attempts_per_student$n_attempts)
+
+# Checking the pass rate for each lesson to see how performance varies across lessons 
+
+lesson_summary <- attempt_data |> 
+  group_by(lessonstreamname) |> 
+  summarise(
+    n_attempts = n(),
+    n_students = n_distinct(anon_userid), 
+    pass_rate = mean(passedattempt) * 100,
+    .groups = "drop"
+  )
+
+# View the 10 lessons with the most attempts 
+
+lesson_summary |> 
+  arrange(desc(n_attempts)) |> 
+  slice_head(n = 10) 
+```
+
+Student's chance of passing may depend on which lesson they attempt, as well as their reading ability. Specifically, students who have higher reading ability have a higher possibility on taking difficulty lessons, while students who have lower reading abiltiy may have a higher possibility on taking easier lessons. Therefore, stronger readers might then have a lower pass rate because of the lessons they took. Examining only at the reading ability and pass/fail could give us misleading pictures. Which lesson each student took should be also examined, rather than only whether they passed.
+
+```{r}
+# Inspecting reading measure once per student, so that students with more attempts aren't counted repeatedly 
+
+reading_per_student <- attempt_data |> 
+  distinct(anon_userid, prediction) 
+
+summary(reading_per_student$prediction)
+```
+
+**Higher prediction = better reading ability**
+
+### Data Visualization
+
+Comparing reading ability with each student's pass rate
+
+```{r}
+student_summary <- attempt_data |> 
+  group_by(anon_userid) |> 
+  summarise(
+    reading_ability = first(prediction),
+    n_attempts = n(),
+    pass_rate = mean(passedattempt) * 100, 
+    .groups = "drop"
+  )
+
+reading_summary <- student_summary |> 
+  mutate(
+    reading_group = cut(
+      reading_ability,
+      breaks = seq(0,1,by = 0.1), 
+      include.lowest = TRUE
+    )
+  ) |> 
+  group_by(reading_group) |> 
+  summarise(
+    mean_reading = mean(reading_ability),
+    mean_pass_rate = mean(pass_rate), 
+    n_students = n(),
+    .groups = "drop"
+  )
+
+ggplot(reading_summary, 
+       aes(x = mean_reading, y = mean_pass_rate)) + 
+  geom_line(color = "blue", linewidth = 1) + 
+  geom_point(aes(size = n_students), color = "red") + 
+  scale_y_continuous(limits = c(0,100)) + 
+  labs(
+    x = "Predicted reading ability",
+    y = "Average student pass rate (%)", 
+    size = "Students"
+  ) + 
+  theme_minimal(base_size = 13) 
+```
+
+The students were grouped only by their predicted reading ability, using intervals of 0.1.
+
+Group 1: 0.00 - 0.10
+
+Group 2: Above 0.10 - 0.20
+
+Group 3: Above 0.20 - 0.30
+
+Within each group, the students' individual pass rates were averaged and that becomes one dot on the graph. The dots have different sizes because they don't contain equal numbers of students.
+
+From the graph, it is shown that **groups with higher predicted reading ability tend to have higher average student pass rates**. However, it doesn't really show whether it was statistically significant or account for which lessons students attempted.
+
+## Analysis: Mixed-effects logistic regression
+
+We need to examine whether reading ability is associated with passing while accounting for repeated attempts from students and differences between lessons.
+
+```{r}
+model_reading <- lme4::glmer(
+  passedattempt ~ prediction + 
+    (1 | anon_userid) + 
+    (1 | lessonstreamname), 
+  data = attempt_data,
+  family = binomial(link = "logit"),
+  control = lme4::glmerControl(optimizer = "bobyqa")
+)
+
+summary(model_reading) 
+```
+
+### Data Visualization
+
+```{r}
+# Reading values within the range used to fit the model 
+reading_range <- range(model.frame(model_reading)$prediction) 
+
+plot_data <- data.frame(
+  prediction = seq(reading_range[1], reading_range[2], length.out = 100))
+
+# Calculate predictions using the fixed effects 
+
+X <- model.matrix(~ prediction, data = plot_data) 
+b <- lme4::fixef(model_reading) 
+V <- as.matrix(vcov(model_reading))
+
+log_odds <- as.vector(X %*% b) 
+se <- sqrt(rowSums((X %*% V)))
+
+# Converting log-odds to probabilities 
+
+plot_data$probability <- plogis(log_odds) 
+plot_data$lower <- plogis(log_odds - 1.96 * se) 
+plot_data$upper <- plogis(log_odds + 1.96 * se) 
+
+ggplot(plot_data, aes(x = prediction, y = probability)) + 
+  geom_ribbon(
+    aes(ymin = lower, ymax = upper), 
+    fill = "blue", alpha = 0.2) + 
+  geom_line(color = "red", linewidth = 1.2) + 
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0,1)) + 
+  labs(
+    x = "Predicted reading ability", 
+    y = "Estimated probability of passing", 
+    title = "Reading ability and mathematics performance", 
+    subtitle = "Mixed-effects logistic regression", 
+    caption = paste(
+      "Student and lesson random effects set to zero.", 
+      "Shading: 95% confidence interval for the curve.")) + 
+  theme_minimal(base_size = 13) 
+```
+
+## Interpretation
+
+This analysis examined whether students' predicted reading ability was related to their mathematics performance in Mathstream. Reading ability was measured using the `prediction` column, where higher values indicate stronger reading ability. Mathematics performance was measured by whether each lesson attempt was passed or failed. Attempts with missing pass/fail outcomes were excluded.
+
+A mixed-effects logistic regression was used to examine this relationship. This method was used because each attempt has two possible outcomes, which is pass (1) or fail (0), and those attempts are connected to students and lessons. This model estimates the probability of passing while accounting for students contributing mutliple attempts and for difference between lessons. The analysis included 132,188 attempts from 21,384 students across 720 lessons.
+
+Higher predicted reading ability was associated with a greater likelihood of passing (*b* = 2.59, *SE* = 0.07, *p* \< 0.01). The graph illustrates this relationship: as reading ability increases, the estimated probability of passing also increases. For example, the estimated passing probability was approximately 10% at a reading score of 0.25, 18% at 0.50, and 29% at 0.75.
+
+These percentages are model estimates, rather than the actual pass rates of groups of students. To display one curve, the student-specific and lesson-specific adjustments were set to zero. Therefore, particular students and lessons may have different passing probabilities. The shaded area represents a 95% confidence interval, showing uncertainty around the estimated curve.
+
+The findings support the hypothesis that stronger reading ability is associated with better mathematics performance, measured here by passing lesson attempts. However, they do not demonstrate that reading ability causes better performance, because other factors, such as prior mathematics knowledge, could also contribute to the relationship.
+
+### Checking Convergence and Random-effects problem
+
+```{r}
+# Check for convergence problems 
+model_reading@optinfo$conv$lme4$messages
+
+# Check whether the random-effects structure may be too complex 
+lme4::isSingular(model_reading)
+```
+
+# Subquestion #1
+
+**Is predicted reading ability associated with completing a Mathstream lesson attempt?**
+
+## Loading original dataset
+
+```{r}
+attempt_completion <- read_csv("attempt-data-anonymized.csv", 
+                               show_col_types = FALSE) |> 
+  janitor::clean_names()
+
+view(attempt_completion)
+```
+
+## Count and create indicator
+
+```{r}
+# Count the status on whether it is completed or in progress 
+attempt_completion |> 
+  count(status) 
+
+# Create a completion indicator 
+attempt_completion <- attempt_completion |> 
+  mutate(
+    completed = case_when(status == "COMPLETED" ~ 1L, 
+                          status == "IN_PROGRESS" ~ 0L,
+                          TRUE ~ NA_integer_)
+  )
+
+attempt_completion |> 
+  count(status, completed) 
+```
+
+## Completion rates across reading-score ranges
+
+```{r}
+completion_summary <- attempt_completion |> 
+  mutate(
+    reading_group = cut(prediction, 
+                        breaks = seq(0,1,by = 0.10), 
+                        include.lowest = TRUE)
+  ) |> 
+  group_by(reading_group) |> 
+  summarise(
+    n_attempts = n(), 
+    completion_rates = mean(completed) * 100, 
+    .groups = "drop"
+  )
+
+completion_summary 
+```
+
+*Reading Group* \<- a range of predicted reading scores (meaning the prediction scores of the reading ability)
+
+*n_attempts* \<- total lesson attempts made by students whose reading scores fall in that range. One student can contribute multiple attempts
+
+*completion_rate* \<- percentage of those attempts that were completed, whether passed or failed
+
+The highest reading score group has a completion rate about 20.7% points higher than the lowest group. This could matter because a larger proportion of attempts associated with lower reading ability were excluded because they were unfinished. That supports investigating the possible selection bias but does not tell us how much or in which direction it affected the reading-passing relationship.
+
+## Completion rate plot
+
+```{r}
+ggplot(completion_summary, 
+       aes(x = reading_group, y = completion_rates, group = 1)) + 
+  geom_line(color = "blue") + 
+  geom_point(aes(size = n_attempts), color = "blue") + 
+  scale_y_continuous(
+    limits = c(0,100), 
+    labels = function(x) paste0(x, "%") 
+  ) + 
+  labs(
+    title = "Reading ability and lesson completion",
+    x = "Predicted reading ability group", 
+    y = "Completed attempts (%)", 
+    size = "Number of attempts"
+  ) + 
+  theme_minimal() + 
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Relationship
+
+```{r}
+model_completion <- lme4::glmer(
+  completed ~ prediction + (1 | anon_userid) + (1 | lessonstreamname), 
+  data = attempt_completion, 
+  family = binomial(link = "logit"),
+  control = lme4::glmerControl(optimizer = "bobyqa")
+)
+
+summary(model_completion)
+```
+
+Higher predicted reading ability is associated wi
