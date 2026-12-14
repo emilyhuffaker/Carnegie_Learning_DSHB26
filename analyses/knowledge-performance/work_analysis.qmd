@@ -1,0 +1,488 @@
+---
+title: "analysis"
+author: "Jingyi"
+date: "`r lubridate::today()`"
+format: 
+  html:
+    toc: true 
+    toc_depth: 4
+    embed-resources: true
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+#| message: false
+
+options(conflicts.policy = "depends.ok") 
+library(tidyverse)
+library(skimr)
+library(readxl)
+library(dplyr)
+library(stringr)
+library(Matrix, exclude = c("expand", "pack", "unpack"))
+
+theme_set(theme_classic()) 
+
+path_data <- "data/BROMP_Data_2024"
+```
+
+```{r}
+caliper <- read_excel(
+  here::here(path_data, "caliper-bromp-data-anon-cleaned.xlsx"),
+  na = c("", "NA", "Missing")
+) |>
+  janitor::clean_names() |>
+  glimpse()
+
+skim(caliper)
+
+attempt <- read_excel(
+  here::here(path_data, "attempt-data-anon.xlsx"),
+  na = c("", "NA", "Missing")
+) |>
+  janitor::clean_names() |>
+  glimpse()
+
+skim(attempt)
+```
+
+```{r}
+caliper <- caliper %>%
+  mutate(
+    course_code = str_match(
+      `question_id`,
+      "^(?:TS_)?MSMB_C(0[123])_"
+    )[, 2],
+
+
+    ar_grade = str_match(
+      `question_id`,
+      "^AR-VST-[0-9]+[-_]([678])\\."
+    )[, 2],
+
+    course_level = case_when(
+      course_code == "01" ~ 6L,
+      course_code == "02" ~ 7L,
+      course_code == "03" ~ 8L,
+      !is.na(ar_grade) ~ as.integer(ar_grade),
+      TRUE ~ NA_integer_
+    )
+  )
+
+level_lookup <- caliper %>%
+  filter(
+    !is.na(`student_id_anon`),
+    !is.na(`attempt_id`),
+    !is.na(course_level)
+  ) %>%
+  distinct(`student_id_anon`, `attempt_id`, course_level)
+
+
+conflicts <- level_lookup %>%
+  count(`student_id_anon`, `attempt_id`) %>%
+  filter(n > 1)
+
+stopifnot(nrow(conflicts) == 0)
+
+
+
+attempt_with_level <- attempt %>%
+  left_join(
+    level_lookup,
+    by = c(
+      "userid_anon" = "student_id_anon",
+      "attemptid" = "attempt_id"
+    ),
+    na_matches = "never"
+  ) %>%
+  mutate(
+    course_level_label = case_when(
+      course_level == 6L ~ "6th",
+      course_level == 7L ~ "7th",
+      course_level == 8L ~ "8th",
+      TRUE ~ NA_character_
+    )
+  )
+
+
+stopifnot(nrow(attempt_with_level) == nrow(attempt))
+
+
+attempt_with_level %>%
+  count(course_level, course_level_label)
+
+```
+
+identify variable name:
+
+```{r}
+# Rename the grade variables and add lesson information.
+attempt_with_level <- attempt_with_level |>
+  dplyr::rename(
+    lessonlevel = course_level,
+    lessonlevel_label = course_level_label
+  ) |>
+  dplyr::mutate(
+    lesson = friendlyname,
+
+    type = trimws(
+      stringr::str_extract(friendlyname, "^[^:]+")
+    ),
+
+    score_percent = round(
+      dplyr::if_else(
+      scoremaximum > 0,
+      score / scoremaximum * 100,
+      NA_real_
+    ),
+    digits = 2)
+  )
+```
+
+```{r}
+# Create an analysis dataset without missing scores or content grades.
+analysis_data <- attempt_with_level |>
+  dplyr::filter(
+    !is.na(score_percent),
+    !is.na(lessonlevel)
+  )
+```
+
+
+```{r}
+# Model 1: Overall student differences.
+model_student <- lme4::lmer(
+  score_percent ~ 1 +
+    (1 | userid_anon),
+  data = analysis_data,
+  REML = FALSE
+)
+
+# Model 2: Add shared lesson differences.
+model_student_lesson <- lme4::lmer(
+  score_percent ~ 1 +
+    (1 | userid_anon) +
+    (1 | lesson),
+  data = analysis_data,
+  REML = FALSE
+)
+
+# Model 3: Add student-specific lesson tendencies.
+model_student_lesson_specific <- lme4::lmer(
+  score_percent ~ 1 +
+    (1 | userid_anon) +
+    (1 | lesson) +
+    (1 | userid_anon:lesson),
+  data = analysis_data,
+  REML = FALSE
+)
+```
+
+compare 1 and 3:\
+
+```{r}
+# Test the joint contribution of lesson-related variation.
+comparison_joint <- pbkrtest::PBmodcomp(
+  model_student_lesson_specific,
+  model_student,
+  nsim = 1999,
+  seed = 123
+)
+
+comparison_joint
+```
+
+2\.
+
+```{r}
+library(dplyr)
+library(lme4)
+
+test_lesson_effect <- function(stream_name) {
+  dat <- analysis_data |>
+    filter(trimws(type) == stream_name) |>
+    tidyr::drop_na(score_percent, userid_anon, lesson) |>
+    mutate(lesson = factor(lesson))
+
+  # Null model: all lessons have the same mean score
+  m0 <- lmer(
+    score_percent ~ 1 + (1 | userid_anon),
+    data = dat,
+    REML = FALSE
+  )
+
+  # Alternative model: mean scores can differ across lessons
+  m1 <- update(m0, . ~ . + lesson)
+
+  # Parametric bootstrap: simulate under m0 and compare m1 with m0
+  boot <- pbkrtest::PBmodcomp(m1, m0, nsim = 4999, seed = 9324)
+
+  tibble(
+    type       = stream_name,
+    n_attempts = nrow(dat),
+    n_students = n_distinct(dat$userid_anon),
+    n_lessons  = n_distinct(dat$lesson),
+    LRT        = boot$test["LRT", "stat"],
+    p_boot     = boot$test["PBtest", "p.value"]
+  )
+}
+
+lesson_results <- bind_rows(
+  test_lesson_effect("LessonStream"),
+  test_lesson_effect("SkillStream")
+)
+
+lesson_results
+```
+
+## data viz
+
+```{r}
+# Prepare plotting data without changing analysis_data.
+plot_data <- analysis_data |>
+  dplyr::filter(
+    !is.na(score_percent),
+    !is.na(lesson),
+    !is.na(type)
+  ) |>
+  dplyr::mutate(
+    lesson = as.character(lesson),
+    type = as.character(type)
+  )
+
+# Create short lesson IDs ordered by instructional type and mean score.
+lesson_summary <- plot_data |>
+  dplyr::group_by(lesson, type) |>
+  dplyr::summarise(
+    mean_score = mean(score_percent),
+    n_attempts = dplyr::n(),
+    .groups = "drop"
+  ) |>
+  dplyr::arrange(type, mean_score) |>
+  dplyr::mutate(
+    lesson_id = sprintf("L%02d", dplyr::row_number()),
+    lesson_label = paste0(lesson_id, "  (n = ", n_attempts, ")")
+  )
+
+# Attach the display labels to individual attempts.
+plot_data <- plot_data |>
+  dplyr::left_join(
+    dplyr::select(lesson_summary, lesson, type, lesson_label),
+    by = c("lesson", "type")
+  )
+
+# Keep the same lesson order in both plotting datasets.
+lesson_order <- rev(lesson_summary$lesson_label)
+
+plot_data$lesson_label <- factor(
+  plot_data$lesson_label,
+  levels = lesson_order
+)
+
+lesson_summary$lesson_label <- factor(
+  lesson_summary$lesson_label,
+  levels = lesson_order
+)
+
+# Plot individual attempts and lesson means.
+score_plot <- ggplot2::ggplot(
+  plot_data,
+  ggplot2::aes(
+    x = score_percent,
+    y = lesson_label,
+    color = type
+  )
+) +
+  ggplot2::geom_point(
+    position = ggplot2::position_jitter(
+      width = 0,
+      height = 0.15,
+      seed = 123
+    ),
+    size = 2.5,
+    alpha = 0.55
+  ) +
+  ggplot2::geom_point(
+    data = lesson_summary,
+    ggplot2::aes(x = mean_score, y = lesson_label),
+    inherit.aes = FALSE,
+    shape = 18,
+    size = 4,
+    color = "black"
+  ) +
+  ggplot2::scale_color_manual(
+    values = c(
+      "LessonStream" = "#0072B2",
+      "SkillStream" = "#D55E00"
+    )
+  ) +
+  ggplot2::scale_x_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, 25)
+  ) +
+  ggplot2::labs(
+    title = "How does performance vary across lessons?",
+    subtitle = "Dots: individual attempts | Diamonds: lesson means",
+    x = "Score (%)",
+    y = "Lesson",
+    color = "Instructional type",
+    caption = "n = number of attempts; repeated attempts are included."
+  ) +
+  ggplot2::theme_classic(base_size = 16) +
+  ggplot2::theme(
+    legend.position = "bottom",
+    plot.title = ggplot2::element_text(face = "bold"),
+    axis.text.y = ggplot2::element_text(size = 11),
+    plot.caption = ggplot2::element_text(size = 10)
+  )
+
+score_plot
+
+# Display the mapping between short IDs and full lesson names.
+lesson_summary |>
+  dplyr::select(lesson_id, lesson, type, n_attempts, mean_score)
+```
+
+```{r}
+# Extract the parametric bootstrap p-value.
+bootstrap_p <- comparison_joint$test["PBtest", "p.value"]
+
+p_label <- if (is.na(bootstrap_p)) {
+  "Bootstrap p-value unavailable"
+} else if (bootstrap_p < 0.001) {
+  "Parametric bootstrap p < .001"
+} else {
+  paste0(
+    "Parametric bootstrap p = ",
+    sub("^0", "", sprintf("%.4f", bootstrap_p))
+  )
+}
+
+# Select a conclusion that matches the test result.
+result_label <- if (is.na(bootstrap_p)) {
+  "Inspect the model-comparison output"
+} else if (bootstrap_p < 0.05) {
+  "Adding lesson-related variation improved model fit"
+} else {
+  "No clear evidence of improved model fit"
+}
+
+# Draw the two nested model specifications.
+comparison_plot <- ggplot2::ggplot() +
+  ggplot2::annotate(
+    "rect",
+    xmin = 0.3, xmax = 4.4,
+    ymin = 2.1, ymax = 4.5,
+    fill = "#E8F1F8",
+    color = "#0072B2",
+    linewidth = 1
+  ) +
+  ggplot2::annotate(
+    "rect",
+    xmin = 5.6, xmax = 9.7,
+    ymin = 2.1, ymax = 4.5,
+    fill = "#FCEDDF",
+    color = "#D55E00",
+    linewidth = 1
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 2.35, y = 3.85,
+    label = "Model 1",
+    size = 6,
+    fontface = "bold"
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 2.35, y = 2.95,
+    label = "Student\nrandom intercept",
+    size = 5.5,
+    lineheight = 1.2
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 7.65, y = 3.85,
+    label = "Model 2",
+    size = 6,
+    fontface = "bold"
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 7.65, y = 2.95,
+    label = "Student + lesson + student × lesson\nrandom intercepts",
+    size = 4.8,
+    lineheight = 1.2
+  ) +
+  ggplot2::annotate(
+    "segment",
+    x = 4.6, xend = 5.4,
+    y = 3.3, yend = 3.3,
+    linewidth = 1,
+    arrow = grid::arrow(length = grid::unit(0.2, "inches"))
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 5, y = 1.45,
+    label = p_label,
+    size = 6,
+    fontface = "bold"
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 5, y = 0.7,
+    label = result_label,
+    size = 5
+  ) +
+  ggplot2::coord_cartesian(
+    xlim = c(0, 10),
+    ylim = c(0, 5)
+  ) +
+  ggplot2::labs(
+    title = "Does lesson information improve the model?",
+    caption = paste(
+      "Joint test: the comparison does not identify",
+      "which added variance component drives the improvement."
+    )
+  ) +
+  ggplot2::theme_void(base_size = 16) +
+  ggplot2::theme(
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      hjust = 0.5,
+      margin = ggplot2::margin(b = 15)
+    ),
+    plot.caption = ggplot2::element_text(
+      hjust = 0.5,
+      size = 10,
+      margin = ggplot2::margin(t = 10)
+    ),
+    plot.margin = ggplot2::margin(20, 20, 20, 20)
+  )
+
+comparison_plot
+```
+
+```{r}
+# Save figures to the current working directory.
+ggplot2::ggsave(
+  "lesson_scores.png",
+  plot = score_plot,
+  width = 11,
+  height = 8,
+  dpi = 300,
+  bg = "white"
+)
+
+ggplot2::ggsave(
+  "lesson_model_comparison.png",
+  plot = comparison_plot,
+  width = 12,
+  height = 6,
+  dpi = 300,
+  bg = "white"
+)
+
+# Show where the figures were saved.
+getwd()
+```
