@@ -21,7 +21,7 @@ Each team member leads a research question. We collaborate on data preparation, 
 | **Emily Huffaker** | How do observed affective states relate to APLSE Quality and MATHstream attempt scores? | Linked BROMP observations to nearby Caliper events for the same student. Analyzed **student-level APLSE Quality** and **attempt-level scores** separately. |
 | **Chloe Oh** | How does reading ability relate to passing MATHstream lessons, and does that relationship vary by lesson? | Compared a model with a common reading–passing association across lessons with one that allows the association to vary by lesson. |
 | **Wendy Lee** | How do video interaction patterns relate to assessment performance and disengagement? | Used **K-means clustering** to group students by pausing, rewinding, and video completion. The next step is to compare the groups on pass rates, off-task behavior, and boredom. |
-| **Jingyi Zhou** | Do students show similar performance patterns across different assessment questions? | Outlined the research question in the latest project update. |
+| **Jingyi Zhou** | What Carries Across Mathematics Lessons? | Outlined the research question in the latest project update. |
 
 ## Data sources
 
