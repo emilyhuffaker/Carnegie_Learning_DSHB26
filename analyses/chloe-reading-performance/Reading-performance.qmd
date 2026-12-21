@@ -248,6 +248,22 @@ model_reading <- lme4::glmer(
 summary(model_reading) 
 ```
 
+### Interpretation 
+
+```{r} 
+# Odds ratio and approximate 95% confidence interval for a 0.10 point higher reading score 
+
+b <- lme4::fixef(model_reading)["prediction"]
+se <- sqrt(as.matrix(vcov(model_reading))["prediction", "prediction"])
+
+passing_or <- data.frame(
+  odds_ratio = exp(b * 0.10),
+  lower_95 = exp((b - 1.96 * se) * 0.10),
+  upper_95 = exp((b + 1.96 * se) * 0.10), 
+  percent_higher_odds = (exp(b * 0.10) - 1) * 100
+)
+```
+
 ### Data Visualization
 
 ```{r}
@@ -264,7 +280,7 @@ b <- lme4::fixef(model_reading)
 V <- as.matrix(vcov(model_reading))
 
 log_odds <- as.vector(X %*% b) 
-se <- sqrt(rowSums((X %*% V)))
+se <- sqrt(rowSums((X %*% V) * X))
 
 # Converting log-odds to probabilities 
 
@@ -297,7 +313,7 @@ This analysis examined whether students' predicted reading ability was related t
 
 A mixed-effects logistic regression was used to examine this relationship. This method was used because each attempt has two possible outcomes, which is pass (1) or fail (0), and those attempts are connected to students and lessons. This model estimates the probability of passing while accounting for students contributing mutliple attempts and for difference between lessons. The analysis included 132,188 attempts from 21,384 students across 720 lessons.
 
-Higher predicted reading ability was associated with a greater likelihood of passing (*b* = 2.59, *SE* = 0.07, *p* \< 0.01). The graph illustrates this relationship: as reading ability increases, the estimated probability of passing also increases. For example, the estimated passing probability was approximately 10% at a reading score of 0.25, 18% at 0.50, and 29% at 0.75.
+Higher predicted reading ability was associated with a greater likelihood of passing (*b* = 2.59, *SE* = 0.07, *p* \< 0.01). A reading score 0.10 points higher corresponded to approximately 30% higher passing odds (OR = 1.30, 95% CI [1.28, 1.31]). The graph illustrates this relationship: as reading ability increases, the estimated probability of passing also increases. For example, the estimated passing probability was approximately 10% at a reading score of 0.25, 18% at 0.50, and 29% at 0.75.
 
 These percentages are model estimates, rather than the actual pass rates of groups of students. To display one curve, the student-specific and lesson-specific adjustments were set to zero. Therefore, particular students and lessons may have different passing probabilities. The shaded area represents a 95% confidence interval, showing uncertainty around the estimated curve.
 
@@ -324,7 +340,7 @@ attempt_completion <- read_csv("attempt-data-anonymized.csv",
                                show_col_types = FALSE) |> 
   janitor::clean_names()
 
-view(attempt_completion)
+#view(attempt_completion)
 ```
 
 ## Count and create indicator
@@ -408,4 +424,571 @@ model_completion <- lme4::glmer(
 summary(model_completion)
 ```
 
-Higher predicted reading ability is associated wi
+Higher predicted reading ability is associated with a greater likelihood of completing a lesson attempt, accounting for differences between students and lessons.
+
+This shows that unfinished attempts are not evenly distributed across reading ability. Attempts associated with lower reading ability are more likely to be unfinished. This does not prove that the earlier result is wrong or tell us exactly how much selection affected it. It shows why completion need to be considered alongside passing.
+
+### Checking Convergence and Random-effects problem
+
+```{r}
+# Check for convergence problems 
+model_completion@optinfo$conv$lme4$messages
+
+# Check whether the random-effects structure may be too complex 
+lme4::isSingular(model_completion)
+```
+
+### 95% CI for Odds Ratio
+
+```{r}
+b <- lme4::fixef(model_completion)["prediction"]
+se <- sqrt(diag(as.matrix(vcov(model_completion))))["prediction"]
+
+data.frame(
+  odds_ratio = exp(b*0.10),
+  lower_95 = exp((b - 1.96 * se) * 0.10), 
+  upper_95 = exp((b + 1.96 * se) * 0.10))
+```
+
+Higher predicted reading ability was associated with a greater likelihood of completing a Mathstream lesson attempt. A 0.10 point increase in reading score correspond to 15.4% higher odds of completion (OR = 1.15, 95% CI\[1.14, 1.17\]), accounting for differences between students and lessons.
+
+# Subquestion #2
+
+**Does the relationship between reading ability and passing differ across Mathstream lessons?**
+
+## Checking how much data each lesson has
+
+```{r}
+lesson_summary <- attempt_data |> 
+  group_by(lessonstreamname) |> 
+  summarise(
+    n_attempts = n(), 
+    n_students = n_distinct(anon_userid), 
+    pass_rate = mean(passedattempt) * 100, 
+    reading_min = min(prediction), 
+    reading_max = max(prediction), 
+    .groups = "drop"
+  )
+
+lesson_summary |> 
+  arrange(desc(n_attempts)) |> 
+  head(10)
+```
+
+## Fitting a model for reading-passing relationship by lesson
+
+```{r}
+mean_reading_lesson <- mean(
+  reading_per_student$prediction,
+  na.rm = TRUE
+)
+
+mean_reading_lesson
+
+attempt_lesson <- attempt_data |> 
+  mutate(reading_centered = prediction - mean_reading_lesson)
+
+model_lesson <- lme4::glmer(
+  passedattempt ~ reading_centered + (1 | anon_userid) + (1 + reading_centered | lessonstreamname), 
+  data = attempt_lesson,
+  family = binomial(link = "logit"),
+  control = lme4::glmerControl(
+    optimizer = "bobyqa",
+    optCtrl = list(maxfun = 200000)
+  )
+)
+
+summary(model_lesson) 
+```
+
+This result suggests that higher predicted reading ability is associated with a greater chance of passing, and the strength of that relationship varies across lessons. However, because the output does not yet identify which lessons follow each pattern and whether that association varies across lesson, we need to examine the individual lessons.
+
+## Looking at lessons with strongest and weakest estimated reading-passing relationships
+
+```{r}
+lesson_effects <- coef(model_lesson)$lessonstreamname |> 
+  tibble::rownames_to_column("lessonstreamname") |> 
+  rename(reading_slope = reading_centered) |> 
+  mutate(
+    odds_ratio_0.10 = exp(reading_slope * 0.10)) |> 
+  left_join(
+    lesson_summary,
+    by = "lessonstreamname")
+
+# Strongest estimated reading-passing relationships 
+lesson_effects |> 
+  arrange(desc(reading_slope)) |> 
+  select(
+    lessonstreamname, n_attempts, n_students, reading_slope, odds_ratio_0.10) |> 
+  head(10)
+
+# Weakest estimated reading-passing relationships 
+lesson_effects |> 
+  arrange(abs(reading_slope)) |> 
+  select(
+    lessonstreamname, 
+    n_attempts,
+    n_students,
+    reading_slope,
+    odds_ratio_0.10
+  ) |> 
+  head(10)
+```
+
+***Strongest relationship*** : translations-v2
+
+***Weakest relationship*** : the-building-blocks-of-geometry
+
+### Plot
+
+```{r}
+selected_lessons <- c("translations-v2", "the-building-blocks-of-geometry")
+
+plot_data <- attempt_lesson |> 
+  filter(lessonstreamname %in% selected_lessons) |> 
+  group_by(lessonstreamname) |> 
+  summarise(
+    reading_min = min(prediction, na.rm = TRUE),
+    reading_max = max(prediction, na.rm = TRUE),
+    .groups = "drop") |> 
+  rowwise() |> 
+  mutate(
+    prediction = list(seq(reading_min, reading_max, length.out = 100))) |> 
+  unnest(prediction) |> 
+  ungroup() |> 
+  mutate(reading_centered = prediction - mean_reading_lesson) 
+
+plot_data$predicted_pass <- predict(model_lesson, 
+                                    newdata = plot_data,
+                                    type = "response",
+                                    re.form = ~(1 + reading_centered | lessonstreamname))
+
+ggplot(plot_data,
+       aes(x = prediction, 
+           y = predicted_pass,
+           colour = lessonstreamname)) + 
+  geom_line(linewidth = 1.2) + 
+  scale_y_continuous(
+    labels = label_percent(),
+    limits = c(0,1)) + 
+  scale_colour_discrete(
+    labels = c(
+      "the-building-blocks-of-geometry" = "Building blocks of geometry",
+      "translations-v2" = "Translations v2")) + 
+  labs(
+    title = "Reading ability and passing in two lessons",
+    subtitle = "Model estimates among attempts with recorded pass/fail outcomes", 
+    x = "Predicted reading ability",
+    y = "Predicted probability of passing",
+    colour = "Lesson") + 
+  theme_minimal() + 
+  theme(legend.position = "bottom")
+```
+
+The plot shows that students with higher predicted reading ability have a higher predicted chance of passing Translations v2, while the predicted chance of passing Building blocks of geometry stays fairly similar across reading abilities. This suggests that the relationship between reading ability and mathematics performance may be stronger in some lessons than in others.
+
+## Uncertainty around the lesson-specific reading relationships
+
+```{r}
+lesson_re <- lme4::ranef(
+  model_lesson, 
+  condVar = TRUE 
+)$lessonstreamname
+
+lesson_var <- attr(lesson_re, "postVar")
+slope_index <- match("reading_centered", names(lesson_re))
+
+slope_uncertainty <- tibble(
+  lessonstreamname = rownames(lesson_re),
+  reading_slope = 
+    lme4::fixef(model_lesson)[["reading_centered"]] +
+    lesson_re$reading_centered, 
+  conditional_se = sqrt(
+    lesson_var[slope_index, slope_index, ])) |> 
+  mutate(
+    lower = reading_slope - 1.96 * conditional_se,
+    upper = reading_slope + 1.96 * conditional_se
+  )
+
+slope_uncertainty |> 
+  filter(
+    lessonstreamname %in% c(
+      "translations-v2",
+      "the-building-blocks-of-geometry"
+    )
+  )
+```
+
+Translations v2 shows clearer evidence that higher reading ability is associated with passing. For Building blocks of geometry, the relationship is uncertain-we cannot conclude that there is no relationship (the 95% CI includes the zero so we are not confident that we cannot clearly prove that there is a positive relationship between the two). Thus, we do not have clear evidence that higher predicted reading ability is associated with a higher chance of passing that lesson.
+
+## Relationships and uncertainty across all 720 lessons
+
+```{r}
+all_lesson_slopes <- slope_uncertainty |> 
+  arrange(reading_slope) |> 
+  mutate(lesson_rank = row_number()) 
+
+ggplot(all_lesson_slopes,
+       aes(x = lesson_rank,
+           y = reading_slope)) + 
+  geom_linerange(
+    aes(ymin = lower, ymax = upper),
+    alpha = 0.15,
+    colour = "blue"
+  ) +
+  geom_point(size = 0.7, colour = "blue4") + 
+  geom_hline(
+    yintercept = 0, 
+    linetype = "dashed"
+  )+
+  labs(
+    title = "Reading-passing relationships across Mathstream lessons", 
+    subtitle = "Estimates with approximate 95% CI",
+    x = "Lessons ordered by estimated reading slope", 
+    y = "Estimated reading slope"
+  )+
+  theme_minimal() 
+```
+
+This plot shows that most lessons have a positive estimated relationship between reading ability and passing, but the strength and precision vary.
+
+-   Dark blue dots: Each dot is one lesson's estimated reading slope. Higher dots indicate stronger positive relationships.
+
+-   Light blue lines: These show uncertainty. Longer lines mean less precise estimates.
+
+-   Dashed line at zero: Intervals crossing this line mean a near-zero relationship is compatible with the approximation.
+
+The graph shows that, almost in most lessons, students with higher predicted reading ability have a higher predicted chance of passing. In some lessons, students with higher reading ability have a much higher chance of passing than students with lower reading ability, while in other lessons, their chances of passing are fairly similar. The light blue lines show uncertainty around these estimates.
+
+### Checking whether allowing the reading-passing relationship to differ across lessons improves the model overall
+
+```{r}
+# Confirm that both models used the same observations 
+identical(
+  rownames(model.frame(model_reading)),
+  rownames(model.frame(model_lesson))
+)
+
+# Compare the models 
+AIC(model_reading, model_lesson) 
+```
+
+***model_reading*** = same reading-passing relationship across lessons
+
+***model_lesson*** = relationship allowed to differ across lessons
+
+**AIC**(*Akaike Information Criterion*):
+
+-   helps us compare models by balancing how well the model fits the data and how complicated the model is. Lower AIC is better when comparing models fitted to the same data
+
+Based on AIC, relationship allowed to differ across lessons are lower, which can be interpreted that the model comparison supports a stronger reading-passing association in some lessons and a weaker association in others.
+
+# Subquestion #3
+
+**Does the association between predicted reading ability and passing differ across content grades, accounting for differences between students and lessons?**
+
+## Grouping 
+
+```{r} 
+reading_data <- reading_data |>
+  dplyr::mutate(
+    activity_code = toupper(trimws(as.character(activityid))),
+
+    content_grade = dplyr::case_when(
+      grepl("HSMB", activity_code) ~ "HS",
+
+      grepl("(^|[_-])C01R?([_-]|$)", activity_code) |
+        grepl("^AR-VST-[0-9]+-6\\.", activity_code) ~ "6th grade",
+
+      grepl("(^|[_-])C02R?([_-]|$)", activity_code) |
+        grepl("^AR-VST-[0-9]+-7\\.", activity_code) ~ "7th grade",
+
+      grepl("(^|[_-])C03R?([_-]|$)", activity_code) |
+        grepl("^AR-VST-[0-9]+-8\\.", activity_code) |
+        grepl("^AR-VST-[0-9]+_8\\.", activity_code) ~ "8th grade",
+
+      TRUE ~ NA_character_
+    ),
+
+    content_grade = factor(
+      content_grade,
+      levels = c("6th grade", "7th grade", "8th grade", "HS")
+    )
+  )
+
+reading_data |> 
+  dplyr::count(content_grade, name = "n_responses")
+```
+
+## Finding the NA 
+
+```{r} 
+reading_data |> 
+  dplyr::filter(is.na(content_grade)) |> 
+  dplyr::count(activity_code, sort = TRUE, name = "n_responses") |> 
+  print(n = 30) 
+```
+
+Filtered out the NAs because they are the tutor stream and it is nonrelated to the lesson in the textbook. It is just a readiness lesson. 
+
+```{r} 
+reading_data_no_ts <- reading_data |> 
+  dplyr::filter(
+    !grepl("(^|[_-])TS([_-]|$)", activity_code)
+  )
+
+reading_data_no_ts |> 
+  dplyr::count(content_grade, name = "n_responses") 
+```
+
+## Lesson Stream and Content Grade 
+
+```{r} 
+lesson_grade_lookup <- reading_data_no_ts |> 
+  dplyr::filter(!is.na(content_grade)) |> 
+  dplyr::distinct(lessonstreamname, content_grade)
+
+lesson_grade_lookup
+```
+
+### Checking whether any lesson has more than one grade 
+
+```{r} 
+grade_conflicts <- lesson_grade_lookup |> 
+  dplyr::count(lessonstreamname, name = "n_grades") |> 
+  dplyr::filter(n_grades > 1) 
+
+grade_conflicts
+```
+
+We can see that there are 0 rows showing that each classified lesson maps to one grade. 
+
+## Preparing and Summarizing 
+
+```{r} 
+stopifnot(nrow(grade_conflicts) == 0)
+
+attempt_grade <- attempt_lesson |> 
+  dplyr::left_join(
+    lesson_grade_lookup, 
+    by = "lessonstreamname"
+  )
+
+# Confirming that the join did not duplicate attempts 
+stopifnot(nrow(attempt_grade) == nrow(attempt_lesson)) 
+
+attempt_grade |> 
+  dplyr::group_by(content_grade) |> 
+  dplyr::summarise(
+    n_attempts = dplyr::n(),
+    n_students = dplyr::n_distinct(anon_userid),
+    n_lessons = dplyr::n_distinct(lessonstreamname),
+    .groups = "drop"
+  )
+```
+
+## Summary of Reading ability and passing rates by content grade 
+
+```{r} 
+grade_summary <- attempt_grade |> 
+  dplyr::group_by(content_grade) |> 
+  dplyr::summarise(
+    n_attempts = dplyr::n(),
+    n_students = dplyr::n_distinct(anon_userid), 
+    n_lessons = dplyr::n_distinct(lessonstreamname),
+    mean_reading = mean(prediction, na.rm = TRUE),
+    pass_rate = mean(passedattempt, na.rm = TRUE)*100, 
+    .groups = "drop"
+  )
+
+grade_summary 
+```
+
+## Inspecting Lessons with missing content grades 
+
+```{r} 
+na_lessons <- attempt_grade |> 
+  dplyr::filter(is.na(content_grade)) |> 
+  dplyr::count(
+    lessonstreamname, 
+    sort = TRUE,
+    name = "n_attempts"
+  )
+
+na_activity_ids <- reading_data |> 
+  dplyr::semi_join(
+    na_lessons, 
+    by = "lessonstreamname"
+  ) |> 
+  dplyr::distinct(
+    lessonstreamname, 
+    activity_code, 
+    content_grade
+  ) |> 
+  dplyr::arrange(lessonstreamname, activity_code) 
+
+print(na_activity_ids, n = 30)
+```
+
+## Filtering by content grade 
+
+```{r} 
+attempt_grade <- attempt_lesson |> 
+  dplyr::inner_join(
+    lesson_grade_lookup, 
+    by = "lessonstreamname"
+  )
+
+# Check the remaining groups 
+attempt_grade |> 
+  dplyr::count(content_grade, name = "n_attempts")
+```
+
+## Preparing the variables 
+
+```{r} 
+mean_reading <- attempt_grade |>
+  dplyr::distinct(anon_userid, prediction) |>
+  dplyr::summarise(
+    mean_reading = mean(prediction, na.rm = TRUE)
+  ) |>
+  dplyr::pull(mean_reading)
+
+# Check the calculated mean
+mean_reading
+
+# Mean-center predicted reading ability
+attempt_grade <- attempt_grade |> 
+  dplyr::mutate(
+    reading_centered = prediction - mean_reading,
+    content_grade = factor(
+      content_grade,
+      levels = c("6th grade", "7th grade", "8th grade", "HS")
+    )
+  )
+```
+
+## Fitting the model 
+
+```{r} 
+model_grade <- lme4::glmer(
+  passedattempt ~ reading_centered * content_grade + 
+    (1 | anon_userid) + 
+    (1 + reading_centered | lessonstreamname), 
+  data = attempt_grade, 
+  family = binomial(link = "logit"), 
+  control = lme4::glmerControl(
+    optimizer = "bobyqa",
+    optCtrl = list(maxfun = 200000)
+  )
+)
+
+summary(model_grade)
+```
+
+## Interpretation 
+
+```{r} 
+#install.packages("emmeans")
+
+grade_slopes <- emmeans::emtrends(
+  model_grade,
+  specs = ~ content_grade,
+  var = "reading_centered"
+)
+
+grade_or <- as.data.frame(grade_slopes) |>
+  dplyr::mutate(
+    odds_ratio = exp(reading_centered.trend * 0.10),
+    lower_95 = exp((reading_centered.trend - 1.96 * SE) * 0.10),
+    upper_95 = exp((reading_centered.trend + 1.96 * SE) * 0.10),
+    percent_higher_odds = (odds_ratio - 1) * 100
+  ) |>
+  dplyr::select(
+    content_grade,
+    odds_ratio,
+    lower_95,
+    upper_95,
+    percent_higher_odds
+  )
+
+grade_or
+```
+
+Using the mean centered model, higher predicted reading ability is associated with higher passing chances, and this relationship differs across content grades. 
+
+With using 6th grade as the reference group, stronger readers tend to have higher passing chances in the 6th grade content. Though there was no significance that estimated passing chances are higher for 7th than 6th grade content (*b* = 0.28, *SE* = 0.16, *p* = 0.09). For 8th grade content, it was shown that there was a significant effect that estimated passing chances are higher for 8th than 6th grade content (*b* = 0.55, *SE* = 0.15, *p* < 0.05). For HS, there was no significant effect (*b* = -0.30, *SE* = 0.18, *p* = 0.09) that estimated passing chances are lower for HS than 6th grade content. 
+
+Moreover, positive reading-passing relationship was weaker in 7th grade (*b* = -0.92, *SE* = 0.24, *p* < 0.05) and 8th grade (*b* = -0.58, *SE* = 0.23, *p* < 0.05), than the 6th grade content, but there is no significant effect that positive reading-passing relationship is weaker in HS content (*b* = -0.53, *SE* = 0.29, *p* = 0.06). 
+
+Overall, we can interpret that the association between predicted reading ability and passing varies by content grade, with a stronger positive association in 6th grade content than in 7th and 8th grade content. 
+
+### Data Visualization 
+
+```{r} 
+# Extract the model coefficients 
+b <- lme4::fixef(model_grade) 
+
+# Reading slope for each content grade 
+grade_or <- tibble::tibble(
+  content_grade = factor(
+    c("6th grade", "7th grade", "8th grade", "HS"), 
+    levels = c("6th grade", "7th grade", "8th grade", "HS")
+  ), 
+  reading_slope = c(
+    b[["reading_centered"]], 
+    b[["reading_centered"]] + 
+      b[["reading_centered:content_grade7th grade"]],
+    b[["reading_centered"]] + 
+      b[["reading_centered:content_grade8th grade"]],
+    b[["reading_centered"]] +
+      b[["reading_centered:content_gradeHS"]]
+  )
+) |> 
+  dplyr::mutate(
+    odds_ratio = exp(reading_slope * 0.10)
+  )
+
+# Convert odds ratios to percentage changes in odds 
+grade_bars <- grade_or |> 
+  dplyr::mutate(
+    percent_increase = (odds_ratio - 1)*100, 
+    label = sprintf("%.0f%%", percent_increase))
+
+ggplot(
+  grade_bars, 
+  aes(x = content_grade, y = percent_increase)) + 
+  geom_col(
+    width = 0.5, 
+    fill = "lightblue"
+  ) + 
+  geom_text(
+    aes(label = label), 
+    vjust = -0.5, 
+    size = 5
+  ) + 
+  scale_y_continuous(
+    labels = function(x) paste0(x, "%"),
+    expand = expansion(mult = c(0, 0.18))
+  ) + 
+  labs(
+    title = "Reading ability and passing by content grade",
+    subtitle = "Estimated increase in passing odds per 0.10 higher reading score",
+    x = "Content grade", 
+    y = "Higher passing odds"
+  )+
+  theme_minimal(base_size = 13) + 
+  theme(
+    panel.grid.major.x = element_blank(), 
+    panel.grid.minor = element_blank(),
+    plot.caption = element_text(hjust = 0))
+```
+
+Across all content grade levels, higher predicted reading ability was associated with higher odds of passing. The estimated relationship was strongest for 6th-grade content: a reading score 0.10 points higher—for example, 0.70 compared with 0.60—was associated with approximately 36% higher passing odds, compared with 24% for 7th-grade, 28% for 8th-grade, and 29% for high-school content.
+
+Here, **36% higher odds means that the ratio of passing to failing is 36% higher, holding the model’s other terms constant**. It does not mean that an extra 36 out of every 100 attempts pass.
+
+The taller bars indicate stronger estimated relationships. These grade levels describe the lesson content, not necessarily the students’ own grades.
+
+
+
